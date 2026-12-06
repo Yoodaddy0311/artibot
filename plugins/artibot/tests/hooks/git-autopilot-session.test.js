@@ -16,6 +16,7 @@ const mockState = {
   readFileSyncImpl: () => { throw new Error('ENOENT'); },
   execSyncImpl: () => '',
   autoResolveResult: { results: [], allResolved: true },
+  stdout: [],
 };
 
 // ---------------------------------------------------------------------------
@@ -27,6 +28,7 @@ vi.mock('../../scripts/utils/index.js', () => ({
     try { return JSON.parse(str); }
     catch { return null; }
   }),
+  writeStdout: vi.fn((data) => { mockState.stdout.push(data); }),
 }));
 
 vi.mock('../../lib/core/hook-utils.js', () => ({
@@ -77,6 +79,7 @@ function resetState() {
   mockState.readFileSyncImpl = () => { throw new Error('ENOENT'); };
   mockState.execSyncImpl = () => '';
   mockState.autoResolveResult = { results: [], allResolved: true };
+  mockState.stdout = [];
 }
 
 /** Configure mocks for a standard autopilot-enabled repo. */
@@ -705,6 +708,72 @@ describe('git-autopilot-session', () => {
     expect(commands).toContain('git merge --abort');
     const logs = stderrSpy.mock.calls.map(([msg]) => msg).join('');
     expect(logs).toContain('Base-branch sync had conflicts');
+  });
+
+  // -------------------------------------------------------------------------
+  // Unmerged-path warning (2026-12-06) — the two paths it must leave alone.
+  //
+  // The warning itself runs against real git in
+  // git-autopilot-session-pull-conflict.test.js. These pin its edges: a rebase
+  // that is still stopped belongs to the auto-resolve path above, and a session
+  // inside the pull throttle does not pull, so it does not check either — that
+  // path stays free of extra git spawns. Only a CLEAN pull arms the throttle; a
+  // pull that leaves unmerged paths does not, so the next session pulls (git
+  // refuses it locally) and reports again — pinned in the real-git file.
+  // -------------------------------------------------------------------------
+
+  /** `git ls-files --unmerged -z` output: b.js in all three stages. */
+  const UNMERGED_B = `${[1, 2, 3].map((stage) => `100644 ${'0'.repeat(40)} ${stage}\tb.js`).join('\0')}\0`;
+
+  it('stays out of a rebase that is still stopped: no warning, auto-resolve logs as before', async () => {
+    setupEnabledRepo();
+    const passthrough = mockState.execSyncImpl;
+    mockState.execSyncImpl = (cmd) => {
+      if (cmd.startsWith('git pull')) throw new Error('pull failed');
+      // Unmerged entries DO exist, so silence here comes from the rebase check.
+      if (cmd.startsWith('git ls-files')) return UNMERGED_B;
+      return passthrough(cmd);
+    };
+    mockState.existsSyncResults = { 'autopilot.json': true, 'rebase-merge': true };
+    mockState.autoResolveResult = {
+      results: [{ filePath: 'b.js', resolved: false }],
+      allResolved: false,
+    };
+
+    await runHook();
+    const logs = stderrSpy.mock.calls.map(([msg]) => msg).join('');
+    expect(logs).toContain('Could not auto-resolve: b.js');
+    expect(logs).not.toContain('unmerged');
+    expect(mockState.stdout).toEqual([]);
+  });
+
+  it('a session inside the pull throttle neither scans the index nor reads the stash', async () => {
+    setupEnabledRepo();
+    const commands = [];
+    const passthrough = mockState.execSyncImpl;
+    mockState.execSyncImpl = (cmd) => {
+      commands.push(cmd);
+      if (cmd.startsWith('git ls-files')) return UNMERGED_B;
+      return passthrough(cmd);
+    };
+    mockState.readFileSyncImpl = (p) => {
+      if (p.includes('autopilot.json')) {
+        return JSON.stringify({
+          enabled: true,
+          autoPullOnSession: true,
+          branchPrefix: 'artibot/',
+          lastPullAt: new Date().toISOString(),
+        });
+      }
+      throw new Error('ENOENT');
+    };
+
+    await runHook();
+    // The throttle engaged (no pull), so the case is not vacuous.
+    expect(commands.some((c) => c.startsWith('git pull'))).toBe(false);
+    expect(commands.some((c) => c.startsWith('git ls-files'))).toBe(false);
+    expect(commands.some((c) => c.includes('refs/stash'))).toBe(false);
+    expect(mockState.stdout).toEqual([]);
   });
 
   it('direct-run guard: importing the module runs no git command', async () => {

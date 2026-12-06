@@ -100,6 +100,12 @@ const SPAWNED_SCRIPT_PATH = new RegExp(
  * (main() does not run) and calls `runGitAutopilotSave` against a stand-in child,
  * never the real git-autopilot-save. Registered rather than worded around the
  * matcher; its spawn passes `cwd` = its mkdtemp directory.
+ *
+ * 2026-12-06: + `tests/hooks/git-autopilot-session-pull-conflict.test.js`
+ * (autostash-conflict warning). It spawns the real `git-autopilot-session.js`
+ * with `cwd` = a `git clone` into its own mkdtemp directory (bare origin and
+ * seed beside it), HOME/USERPROFILE sandboxed, every GIT_* variable dropped and
+ * GIT_ALLOW_PROTOCOL=file. Registered rather than worded around the matcher.
  */
 const KNOWN_DISPATCHER_SPAWNERS = [
   'tests/dispatcher/posttooluse-dispatcher.test.js',
@@ -108,6 +114,7 @@ const KNOWN_DISPATCHER_SPAWNERS = [
   'tests/dispatcher/stop-dispatcher.test.js',
   'tests/dispatcher/subagentstop-dispatcher.test.js',
   'tests/firewall/ups-stdout-allowlist.test.js',
+  'tests/hooks/git-autopilot-session-pull-conflict.test.js',
   'tests/hooks/userprompt-dispatcher-gitsave-stdin-epipe.test.js',
   'tests/hooks/userprompt-dispatcher.test.js',
 ];
