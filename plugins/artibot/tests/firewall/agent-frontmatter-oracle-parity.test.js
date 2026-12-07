@@ -90,7 +90,7 @@ const DASH_COMMENT_AGENT = CLEAN_AGENT.replace(
 );
 /** 대시가 없는 주석. 호스트가 이것을 어떻게 다루는지는 미확인(P0a)이다. */
 const PLAIN_COMMENT_AGENT = CLEAN_AGENT.replace('  - SendMessage\n', '  # team tools\n  - SendMessage\n');
-/** 항목 뒤 인라인 주석 (cowork orchestrator 와 예전 artibot orchestrator 의 형태). */
+/** 항목 뒤 인라인 주석 (예전 artibot·cowork orchestrator 의 형태 — 각각 2026-10-07·2026-12-07 에 지웠다). */
 const INLINE_COMMENT_AGENT = CLEAN_AGENT.replace('  - SendMessage\n', '  - SendMessage   # DM\n');
 
 const FIXTURES = {
@@ -165,7 +165,7 @@ describe('CI 소비자 — validate-agents.js 가 같은 엄격 오라클을 쓴
  * 테스트가 실행한다 · false = 존재만 확인하며 `reason` 을 적었다.
  */
 const REPLICAS = [
-  { id: 'firewall-lenient', file: 'tests/firewall/frontmatter-tools.js', anchor: 'export function parseAgentTools', role: 'firewall 관대 파서 (D1·cowork 면제 경로)', exercised: 'fixture' },
+  { id: 'firewall-lenient', file: 'tests/firewall/frontmatter-tools.js', anchor: 'export function parseAgentTools', role: 'firewall 관대 파서 (D1 — cowork 면제 경로는 2026-12-07 에 끝났다)', exercised: 'fixture' },
   { id: 'strict-oracle', file: 'scripts/ci/ci-utils.js', anchor: 'export function checkStrictAgentFrontmatter', role: '엄격 오라클 — firewall 게이트와 validate-agents.js 가 공유', exercised: 'fixture' },
   { id: 'ci-extract', file: 'scripts/ci/ci-utils.js', anchor: 'export function extractFrontmatter', role: 'CI 스칼라 추출기 — commands·skills 검증과 공유라 동결', exercised: 'fixture' },
   { id: 'runtime-registry', file: 'lib/core/agent-registry.js', anchor: 'function consumeBlockList', role: '런타임 레지스트리 — D1 대로 관대, 확장 에이전트도 읽는다', exercised: 'fixture' },

@@ -237,7 +237,7 @@ The 0.3.0 writing skills wired into an end-to-end content pipeline with speciali
 |----------|---------|
 | `content-pipeline` skill | 5-stage orchestration (persona → brief → outline → draft → review → publish) with explicit handoff contracts |
 | `schema-generator` skill | Emits JSON-LD (`Article`/`FAQPage`/`HowTo`/`QAPage`), `<meta>` tags, and citable-passage markers from finished drafts |
-| `long-form-writer` agent (Sonnet) | Specialist owning pipeline stages 3-4; self-scores via long-form-quality rubric, maxTurns=30 |
+| `long-form-writer` agent (Sonnet) | Specialist owning pipeline stages 3-4; self-scores via long-form-quality rubric |
 | `case-study-writer` agent (Sonnet) | Specialist for 5-block case studies with quote-approval workflow |
 | Smoke test suite | 3 fictional briefs + writing-pack.test.md covering frontmatter, triggers, dependency graph, allow-lists |
 

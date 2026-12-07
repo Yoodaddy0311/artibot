@@ -20,27 +20,10 @@ tools:
   - Glob
   - Grep
   - WebSearch
-  # --- Team Collaboration ---
   - SendMessage
   - TaskUpdate
   - TaskList
   - TaskGet
-permissionMode: default
-maxTurns: 25
-skills:
-  - persona-scribe
-  - copywriting
-  - long-form-writing
-  - case-study
-  - column-editorial
-  - thought-leadership
-  - interview-storytelling
-  - voice-reference
-  - ai-slop-reviewer
-  - content-pipeline
-  - schema-generator
-memory:
-  scope: user
 category: support
 ---
 

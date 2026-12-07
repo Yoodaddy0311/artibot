@@ -62,6 +62,27 @@ repository changes are tracked in the root `CHANGELOG.md` / release commits.
   values above: every name removed here pointed at something this plugin does not
   contain, so no working behaviour is being taken away. The commands' own arguments
   are untouched; only the next-step suggestions and invocation lines changed.
+- All 12 agents: the host was reading only the top of each frontmatter block. Every
+  `tools:` list carried a comment with three dashes in it (`# --- Team Collaboration ---`,
+  and five such headers in `orchestrator.md`), and Claude Code closes frontmatter at
+  the first `---` it finds, comment or not. Everything after that comment — the rest
+  of the tools and the `permissionMode`, `maxTurns`, `skills`, `memory`, and `category`
+  keys — reached the agent as the opening lines of its instructions instead. The 23
+  comment lines and one trailing comment are deleted; `orchestrator.md` keeps their
+  explanation in a "도구 근거" table in its body.
+  - **Tools the host now sees**: `SendMessage`, `TaskUpdate`, `TaskList`, `TaskGet` on
+    the 11 specialist agents. In `orchestrator.md` the first comment sat directly under
+    `tools:`, so the host saw that key with no items at all; all 21 declared tools
+    (`SendMessage`, four `Task*` tools, 12 `Agent(...)` spawn targets, `Read`, `Glob`,
+    `Grep`, `WebSearch`) are now inside the block it reads.
+  - **Keys removed rather than revived**: the host never applied `permissionMode`,
+    `maxTurns`, `skills`, or `memory`, so they are deleted to keep today's behaviour;
+    turning any of them on is a separate decision. The removed values are listed in
+    the commit message. `category` stays — in `case-study-writer.md` and
+    `long-form-writer.md` it was indented under `memory:` and is now top-level like
+    the other ten.
+- `README.md` no longer says `long-form-writer` runs with `maxTurns=30`. That key was
+  never applied (see above) and is now removed.
 
 ### Planned (not yet implemented)
 

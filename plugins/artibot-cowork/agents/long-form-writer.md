@@ -24,24 +24,11 @@ tools:
   - Glob
   - Grep
   - WebSearch
-  # --- Team Collaboration ---
   - SendMessage
   - TaskUpdate
   - TaskList
   - TaskGet
-permissionMode: default
-maxTurns: 30
-skills:
-  - long-form-writing
-  - voice-reference
-  - ai-slop-reviewer
-  - content-pipeline
-  - schema-generator
-  - copywriting
-  - persona-scribe
-memory:
-  scope: user
-  category: support
+category: support
 ---
 
 ## Core Responsibilities

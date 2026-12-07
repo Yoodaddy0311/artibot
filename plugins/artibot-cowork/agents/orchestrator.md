@@ -17,21 +17,11 @@ description: |
 model: opus
 modelTier: premium
 tools:
-  # --- Team Lifecycle ---
-  # No create/delete tools: the session has ONE implicit team. Teammates come
-  # into being when Agent(name=...) spawns them and go away when they finish or
-  # accept a shutdown_request. The Agent schema states this directly:
-  # "team_name — Deprecated; ignored. The session has a single implicit team."
-  # --- Communication ---
-  - SendMessage          # DM (type:"message"), broadcast (type:"broadcast")
-                         # shutdown (type:"shutdown_request"/"shutdown_response")
-                         # plan approval (type:"plan_approval_response")
-  # --- Task Management ---
+  - SendMessage
   - TaskCreate
   - TaskUpdate
   - TaskList
   - TaskGet
-  # --- Teammate Spawning via Agent() ---
   - Agent(planner)
   - Agent(marketing-strategist)
   - Agent(content-marketer)
@@ -44,20 +34,10 @@ tools:
   - Agent(case-study-writer)
   - Agent(doc-updater)
   - Agent(Explore)
-  # --- Read-Only (ONLY for single config file checks, NEVER for deep analysis) ---
-  # Deep analysis MUST be delegated to teammates (Explore, planner, etc.)
   - Read
   - Glob
   - Grep
   - WebSearch
-permissionMode: delegate
-maxTurns: 25
-skills:
-  - orchestration
-  - delegation
-  - principles
-memory:
-  scope: project
 category: manager
 ---
 
@@ -81,6 +61,18 @@ The orchestrator is a **coordination-only** agent. It never writes implementatio
 4. **Quality Gates** - Enforce verification checkpoints between phases (when woken by teammate messages)
 5. **Risk Management** - Identify blockers, resolve conflicts, ensure deliverable coherence
 6. **Communication** - Coordinate teammates through DMs, broadcasts, and plan approvals
+
+## 도구 근거
+
+`tools:` 항목을 고른 이유다. 이 설명은 원래 frontmatter 의 `tools:` 블록 안 주석이었다. 호스트는 frontmatter 를 주석 안의 첫 `---` 에서 닫으므로 그 주석 때문에 `tools:` 와 뒤따르는 키가 잘렸다. 그래서 주석을 지우고 같은 내용을 여기로 옮겼다.
+
+| 선언 | 근거 |
+|---|---|
+| 생성·삭제 도구 없음 | 세션에는 암묵적 단일 팀이 하나 있다. 팀원은 `Agent(name=…)` 로 스폰될 때 생기고, 일을 마치거나 `shutdown_request` 를 수락하면 사라진다. Agent 스키마가 직접 말한다: "team_name — Deprecated; ignored. The session has a single implicit team." |
+| `SendMessage` | DM 은 `type:"message"`, 브로드캐스트는 `type:"broadcast"`, 종료는 `type:"shutdown_request"` 와 `type:"shutdown_response"`, 계획 승인은 `type:"plan_approval_response"` 다. |
+| `TaskCreate` `TaskUpdate` `TaskList` `TaskGet` | 작업 관리 |
+| `Agent` 항목 12개 | 팀원 스폰. 마지막 항목 `Agent(Explore)` 는 호스트 빌트인이다. |
+| `Read` `Glob` `Grep` `WebSearch` | 읽기 전용이다. 설정 파일 하나를 확인할 때만 쓰고 깊은 분석에는 절대 쓰지 않는다. 깊은 분석은 반드시 팀원(`Explore`, `planner` 등)에게 위임한다. |
 
 ---
 

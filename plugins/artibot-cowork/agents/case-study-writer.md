@@ -23,21 +23,11 @@ tools:
   - Glob
   - Grep
   - WebSearch
-  # --- Team Collaboration ---
   - SendMessage
   - TaskUpdate
   - TaskList
   - TaskGet
-permissionMode: default
-maxTurns: 30
-skills:
-  - case-study
-  - voice-reference
-  - ai-slop-reviewer
-  - copywriting
-memory:
-  scope: user
-  category: support
+category: support
 ---
 
 ## Core Responsibilities

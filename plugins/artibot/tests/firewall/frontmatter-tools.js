@@ -120,8 +120,9 @@ export function frontmatter(text) {
 /**
  * YAML 스칼라에서 주석과 따옴표를 벗긴다.
  *
- * `agents/orchestrator.md` 처럼 항목 뒤에 `# DM (type:"message")` 가 붙는
- * 형태가 실재한다. 벗기지 않으면 도구명이 주석까지 포함한 문자열이 되어
+ * 항목 뒤에 `# DM (type:"message")` 가 붙는 형태가 `agents/orchestrator.md` 에
+ * 실재했다(artibot 은 2026-10-07, cowork 는 2026-12-07 에 지웠다 — 지금은 엄격
+ * 패스가 막는다). 벗기지 않으면 도구명이 주석까지 포함한 문자열이 되어
  * 엉뚱한 이름으로 RED 가 난다.
  *
  * @param {string} raw
@@ -170,7 +171,9 @@ export function parseCommandTools(text) {
  * 블록 시퀀스는 `- name` 행만 항목으로 친다. 들여쓴 주석 행(`#` 로 시작)과
  * 앞 항목의 주석이 이어지는 행은 건너뛰고, 들여쓰기가 끝나면 블록도 끝난다.
  *
- * **일부러 관대하다** (D1 · cowork 면제 경로). strict 루트의 `agents/*.md` 는 이 파서가 아니라
+ * **일부러 관대하다** (D1). 이 판독은 런타임 레지스트리(`agent-registry.js#consumeBlockList`)와
+ * 같게 `agent-frontmatter-oracle-parity.test.js` 의 `VERDICTS` 가 못박는다. cowork 면제 경로는
+ * 2026-12-07 에 끝났다 — 출하 루트의 `agents/*.md` 는 전부 strict 이고, 이 파서가 아니라
  * `scripts/ci/ci-utils.js#checkStrictAgentFrontmatter` 가 먼저 판정한다 — 주석을 정상으로 읽는
  * 이 파서만 믿어서 호스트가 잘라 읽는 30/30 결함이 green 으로 통과했었다.
  *

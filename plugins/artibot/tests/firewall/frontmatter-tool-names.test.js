@@ -53,8 +53,9 @@
  *     - `commands/*.md` 프론트매터. 80파일 census(2026-10-07 01:23): 주석 0 · `---` 0 이라
  *       주석 규칙만으로는 지금도 통과하지만, `go.md` 가 `description: >`(접힌 스칼라)를 써서
  *       문법 4종 전체를 강제하면 1파일이 RED 다. 범위를 에이전트로 한정한 이유다.
- *     - `artibot-cowork` 에이전트 12파일. 같은 결함 상태라 `PLUGIN_ROOTS` 의 `strict:false`
- *       와 만료일로 면제했다. 도구명 스캔은 이 면제와 무관하게 12파일을 계속 훑는다.
+ *     - `strict:false` 로 면제된 루트의 에이전트. 2026-12-07 기준 면제 루트는 0개다 —
+ *       `artibot-cowork` 12파일의 면제(2026-10-07~11-30)는 파일을 고쳐 끝냈다(`PLUGIN_ROOTS` 주석).
+ *       면제가 다시 생기면 그 루트는 이 패스에서 빠지고, 도구명 스캔만 계속 훑는다.
  *     - 본문. 닫는 `---` 아래는 보지 않는다.
  *     - 키의 **의미**. 문법만 맞으면 `maxTurns` 같은 키가 다시 들어와도 통과한다. 호스트가
  *       그 키를 적용하기 시작하는 것은 이 패스가 아니라 오너 결정 사항이다.
@@ -110,18 +111,13 @@ const PLUGIN_ROOTS = [
   {
     id: 'artibot-cowork',
     dir: join(PLUGINS_DIR, 'artibot-cowork'),
-    // 엄격 방언 면제 (lane 1A, 2026-10-07). 면제는 사유와 만료일 없이는 존재할 수 없고, 만료일이
-    // 지나면 '면제가 만료되지 않았다' 가 RED 가 된다. `strict` 를 빼먹어도 면제로 읽히므로
-    // 사유·만료일 단언이 그 구멍을 막는다. 면제는 이 루트의 agents/*.md 를 **엄격 방언 패스에서
-    // 뺄 뿐**이다. 도구명 스캔(`scanDeclaredToolNames`)은 관대 파서로 12파일 전부를 계속
-    // 훑고, 그 분모는 변하지 않는다.
-    strict: false,
-    strictExemption: {
-      until: '2026-11-30',
-      reason:
-        '독립 출하 플러그인이라 별도 레인에서 고친다. 2026-10-07 01:2x 실측: 에이전트 12/12 가 ' +
-        'artibot 과 같은 결함 상태(frontmatter 주석 23줄 + 인라인 1, `---` 포함 16줄).',
-    },
+    // 엄격 방언 면제는 2026-10-07(lane 1A)부터 만료일 2026-11-30 까지 있었다(사유: 12/12 가
+    // artibot 과 같은 결함 상태 — frontmatter 주석 23줄 + 인라인 1, `---` 포함 16줄). 만료 뒤
+    // 2026-12-07 에 12파일의 주석·`---` 줄과 호스트가 한 번도 적용하지 않은 키를 지워 strict 로
+    // 올리고 면제를 지웠다(지운 키의 파일별 값은 그 커밋 메시지의 표). 면제를 다시 두려면
+    // `strict:false` 와 `strictExemption: { until, reason }` 를 함께 적어라 — `strict` 를 빼먹어도
+    // 면제로 읽히므로, 사유·만료일 단언과 만료 단언이 그 구멍을 막는다.
+    strict: true,
   },
 ];
 
@@ -315,11 +311,15 @@ describe('프론트매터 엄격 방언 — agents/*.md (strict 루트만)', () 
     }
   });
 
-  it.each(PLUGIN_ROOTS.filter((r) => !r.strict))('$id 의 strict 면제가 만료되지 않았다', (root) => {
-    expect(
-      strictExemptionExpired(root.strictExemption),
-      `${root.id} 면제가 ${root.strictExemption.until} 에 만료됐다 — 에이전트를 고쳐 strict:true 로 올리거나 오너가 연장을 결정하라`,
-    ).toBe(false);
+  // `it.each` 가 아니라 한 테스트 안의 순회다. 면제 루트가 0개면 `it.each([])` 는 테스트를 하나도
+  // 등록하지 않아(vitest 4.0.18 `taskFn.each` 는 빈 배열을 조용히 넘긴다) 이 단언이 목록에서 통째로
+  // 사라진다. 순회로 두면 면제가 0개여도 테스트는 항상 돌고, 면제가 생기면 같은 메시지로 RED 다.
+  it('면제 루트의 strict 면제가 만료되지 않았다 (2026-12-07 기준 면제 루트 0개)', () => {
+    const expired = PLUGIN_ROOTS.filter((r) => !r.strict && strictExemptionExpired(r.strictExemption)).map(
+      (r) =>
+        `${r.id} 면제가 ${r.strictExemption?.until} 에 만료됐다 — 에이전트를 고쳐 strict:true 로 올리거나 오너가 연장을 결정하라`,
+    );
+    expect(expired, expired.join('\n')).toEqual([]);
   });
 
   it('strict 루트의 모든 에이전트가 엄격 방언을 지킨다', () => {
@@ -349,14 +349,6 @@ describe('스캐너 자기검증 — 파서', () => {
       ok: true,
       tools: ['Read', 'Grep'],
     });
-  });
-
-  // 관대 경로(D1 · cowork 면제) 전용이다. strict 루트에서는 같은 입력이 오류다 — 아래
-  // '(반전)' 자기검증. 이 동작이 호스트보다 관대한 오라클의 원형이므로 면제 만료와 함께 지운다.
-  it('(관대 경로 — D1·cowork 면제 전용) 항목 뒤 주석과 이어지는 주석 행을 벗긴다', () => {
-    // 면제 루트(cowork orchestrator)에 실재하는 형태. 안 벗기면 도구명이 주석을 머금는다.
-    const text = ['---', 'tools:', '  # --- Communication ---', '  - SendMessage   # DM (type:"message")', '                  # shutdown', '  - Read', '---', 'body'].join('\n');
-    expect(parseAgentTools(text)).toEqual({ ok: true, tools: ['SendMessage', 'Read'] });
   });
 
   it('괄호 한정자는 기본명만 본다', () => {
@@ -464,14 +456,22 @@ describe('스캐너 자기검증 — 엄격 방언', () => {
     expect(new Set(hitsOf(mutated).map((v) => v.file)).size).toBe(baseline.scanned);
   });
 
-  it('면제 루트는 주입해도 엄격 패스에 잡히지 않는다 — 면제가 유일한 이유임을 보인다', () => {
-    const mutated = scanStrictAgentDialect(PLUGIN_ROOTS, (abs) => inject(readFileSync(abs, 'utf-8')));
-    expect(mutated.exempt).toEqual(PLUGIN_ROOTS.filter((r) => !r.strict).map((r) => r.id));
-    expect(mutated.violations.some((v) => v.file.startsWith('artibot-cowork/'))).toBe(false);
-    // 같은 주입을 cowork 를 strict 로 올린 루트 목록에 넣으면 잡힌다 = 면제가 없으면 RED 다.
-    const promoted = PLUGIN_ROOTS.map((r) => ({ ...r, strict: true }));
-    const all = scanStrictAgentDialect(promoted, (abs) => inject(readFileSync(abs, 'utf-8')));
-    expect(all.violations.some((v) => v.file.startsWith('artibot-cowork/'))).toBe(true);
+  it('면제 장치가 헛돌지 않는다 — strict:false 루트만 엄격 패스에서 빠지고, strict 루트는 주입이 잡힌다', () => {
+    // 2026-12-07 부터 출하 루트는 전부 strict 라 실제 면제 루트가 없다. 면제 분기
+    // (`scanStrictAgentDialect` 의 `!root.strict`)가 살아 있는지는 합성 루트 목록으로 본다.
+    const injectAll = (abs) => inject(readFileSync(abs, 'utf-8'));
+    const demoted = PLUGIN_ROOTS.map((r) => (r.id === 'artibot-cowork' ? { ...r, strict: false } : r));
+    const exempted = scanStrictAgentDialect(demoted, injectAll);
+    expect(exempted.exempt).toEqual(['artibot-cowork']);
+    expect(exempted.violations.some((v) => v.file.startsWith('artibot-cowork/'))).toBe(false);
+    expect(exempted.violations.some((v) => v.file.startsWith('artibot/'))).toBe(true);
+    // 실제 목록은 루트마다 선언한 strict 대로 잡히거나 빠진다. 현재 상태(면제 0개)를 못박지 않는다 —
+    // 오너가 사유·만료일을 적어 면제를 다시 두는 길은 이 자기검증이 아니라 위 만료 단언이 지킨다.
+    const real = scanStrictAgentDialect(PLUGIN_ROOTS, injectAll);
+    expect(real.exempt).toEqual(PLUGIN_ROOTS.filter((r) => !r.strict).map((r) => r.id));
+    for (const root of PLUGIN_ROOTS) {
+      expect(real.violations.some((v) => v.file.startsWith(`${root.id}/`)), `${root.id}: strict=${root.strict}`).toBe(root.strict);
+    }
   });
 
   it('만료 판정 자체가 동작한다 (주입된 시계, 날짜 불량은 만료로 본다)', () => {
