@@ -636,8 +636,9 @@ describe('stop-review-gate — checkPatternViolations 한 줄 블록 주석 (회
 //     가 import 하는데 stem 이 baseName 으로 "끝나서" 이름 짝이 없었다.
 //   - tests/firewall/frontmatter-tools.js — 테스트 헬퍼(테스트 8파일이 import)인데 코드로 셌다.
 // 통과 조건은 허용 목록 셋뿐이다: 이름 짝이 있다 / 그 파일로 해석되는 상대 경로를 import·
-// require 하는 테스트 파일이 있다 / `tests` 디렉터리 아래 파일이다. 그 밖은 전부 지금처럼
-// 지적돼야 한다 — 아래 음성 대조 (i)~(v) 가 그 경계를 못박는다.
+// require 하는 테스트 파일이 있다 / 게이트가 테스트를 모으는 바로 그 루트(plugins/artibot/tests)
+// 아래 파일이다. 그 밖은 — 다른 곳의 `tests` 디렉터리를 포함해 — 전부 지금처럼 지적돼야 한다.
+// 아래 음성 대조 (i)~(vi) 가 그 경계를 못박는다.
 //
 // 가상 파일 트리(mockState.vfs)를 쓰는 이유: 위쪽 테스트의 substring 맵은 '/' 경로 키라
 // Windows 에서 hook 이 path.join 으로 만든 '\repo\…' 와 맞지 않는다. 그러면 파일이 "없는"
@@ -812,6 +813,21 @@ describe('stop-review-gate — checkMissingTests 테스트 짝 판정 (import �
       'plugins/artibot/tests/m/uses-harness.test.js': "import { run } from './_harness.js';\n",
     });
     expect(missing).toEqual(['plugins/artibot/lib/m/mocked.js', 'plugins/artibot/lib/m/helped.js']);
+  });
+
+  it('음성 대조 (vi): 테스트 루트 밖의 `tests` 디렉터리 아래 코드는 면제되지 않는다', async () => {
+    // 면제는 게이트가 테스트를 모으는 루트(plugins/artibot/tests) 하나에만 걸린다. 다른 곳의
+    // `tests` 세그먼트까지 면제하면 lib/**/tests/*.js 같은 제품 코드가 조용히 빠진다.
+    const outside = [
+      'plugins/artibot/lib/foo/tests/helper.js',
+      'tests/root-helper.js',
+      'plugins/artibot-cowork/tests/helper.js',
+    ];
+    const { missing } = await gate(['plugins/artibot/tests/firewall/frontmatter-tools.js', ...outside], {
+      'plugins/artibot/tests/a/unrelated.test.js': "import { u } from '../../lib/u.js';\n",
+    });
+    // 루트 안의 헬퍼(양성 대조)는 빠지고, 루트 밖 셋은 남는다.
+    expect(missing).toEqual(outside);
   });
 
   it('기존 이름 규칙은 그대로다: `<stem>-` 접두 테스트 (git-backend-security) — Windows 에서도 공허하지 않게', async () => {

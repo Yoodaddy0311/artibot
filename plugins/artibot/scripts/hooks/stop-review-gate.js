@@ -327,6 +327,14 @@ function isSensitiveFile(filePath) {
 const TEST_FILE_RE = /^(.+?)\.(?:test|spec)\.(?:js|mjs|cjs|ts|tsx|jsx)$/;
 
 /**
+ * The one tests directory this gate knows, as repo-relative path segments. Tests
+ * are collected from here (name match and import fallback), and only files under
+ * it are exempt as test support. A `tests` directory anywhere else is ordinary
+ * code to this gate — an allowlist, so a future lib/x/tests/y.js is still checked.
+ */
+const TESTS_ROOT = Object.freeze(['plugins', 'artibot', 'tests']);
+
+/**
  * Recursively walk a directory and collect every `*.test.*` / `*.spec.*` file.
  * One walk serves both the name match (stems) and the import fallback (paths).
  *
@@ -358,16 +366,18 @@ function collectTestFiles(rootDir) {
 }
 
 /**
- * True when the path sits under a directory NAMED `tests` — a directory segment,
- * not a substring: `lib/contests/x.js` and `lib/tests-helper.js` are still code.
- * Helpers and fixtures there (tests/firewall/frontmatter-tools.js) are test
- * support, not code that needs a test of its own.
+ * True when the path sits under TESTS_ROOT, compared segment by segment from
+ * the repo root. Helpers and fixtures there (plugins/artibot/tests/firewall/
+ * frontmatter-tools.js) are test support, not code that needs a test of its own.
+ * Not exempt: `tests/x.js` at the repo root, `lib/foo/tests/x.js`, another
+ * plugin's `tests/`, and names that merely contain "tests" (`lib/contests/x.js`).
  *
  * @param {string} file repo-relative path
  * @returns {boolean}
  */
-function isUnderTestsDir(file) {
-  return file.split(/[\\/]/).slice(0, -1).includes('tests');
+function isUnderTestsRoot(file) {
+  const parts = file.split(/[\\/]/);
+  return parts.length > TESTS_ROOT.length && TESTS_ROOT.every((seg, i) => parts[i] === seg);
 }
 
 /**
@@ -382,7 +392,7 @@ function needsTestPair(f) {
     && !f.includes('.test.')
     && !f.includes('.spec.')
     && !f.includes('__tests__')
-    && !isUnderTestsDir(f)
+    && !isUnderTestsRoot(f)
     // CLI entry scripts and one-shot utilities don't need tests:
     && !/\/scripts\/hooks\//.test(f)
     && !/\/scripts\/(validate-|migrate-|audit-|generate-|phase\d+-audit|inject-)/.test(f)
@@ -450,9 +460,15 @@ const IMPORT_SPECIFIER_RES = [
  * What this cannot see, so those files stay flagged: a test that reaches the
  * file through another module, a computed specifier (path.join, a template
  * string, pathToFileURL), a spawned script path, and an extensionless or
- * directory specifier ('../lib/x', '../lib/x/'). It is a text scan, not a
- * parser, so a comment line shaped exactly like `from '<that relative path>'`
- * counts. An import shows the test references the file, not that it covers it.
+ * directory specifier ('../lib/x', '../lib/x/').
+ *
+ * What it counts although it should not — it is a text scan, not a parser:
+ * - a comment line shaped exactly like `from '<that relative path>'`;
+ * - the same shapes inside a string literal: "x from '../lib/f.js'" and
+ *   "require('../lib/f.js')" both pass f.js;
+ * - an import of a path the same test also hands to `vi.mock(…)`: the test
+ *   gets the mock, yet the import counts (vi.mock alone does not).
+ * Even a real import shows the test references the file, not that it covers it.
  *
  * @param {string[]} candidates repo-relative paths
  * @param {{ full: string }[]} testFiles
@@ -485,20 +501,20 @@ function filesImportedByTests(candidates, testFiles, repoRoot) {
 
 /**
  * Changed code files with no test. needsTestPair decides what is code (files
- * under a `tests` directory are not, alongside its older exclusions). A code
- * file then passes only if a test pairs with it by name (hasNamedTest) or a test
- * imports it (filesImportedByTests). Every other code file is reported.
+ * under TESTS_ROOT are not, alongside its older exclusions). A code file then
+ * passes only if a test pairs with it by name (hasNamedTest) or a test imports
+ * it (filesImportedByTests). Every other code file is reported.
  *
- * Only tests under `<repo>/plugins/artibot/tests` count, for both the name match
- * and the import fallback. A repo without that directory gets the sibling check
- * only, as before.
+ * Only tests under `<repo>/plugins/artibot/tests` (TESTS_ROOT) count, for both
+ * the name match and the import fallback. A repo without that directory gets
+ * the sibling check only, as before, and nothing in it is exempt as a helper.
  *
  * @param {string[]} files - Changed file paths
  * @param {string} repoRoot
  * @returns {string[]} Files without tests
  */
 function checkMissingTests(files, repoRoot) {
-  const testsRoot = path.join(repoRoot, 'plugins', 'artibot', 'tests');
+  const testsRoot = path.join(repoRoot, ...TESTS_ROOT);
   const testFiles = existsSync(testsRoot) ? collectTestFiles(testsRoot) : [];
   const testStems = new Set(testFiles.map((t) => t.stem));
 
