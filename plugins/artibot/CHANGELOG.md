@@ -9,7 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [4.72.1] — 2026-12-08
+
+수정 4건의 패치 릴리스다. 새 기능은 없다. `v4.72.0`(`989daa15`) 뒤 수정 커밋 5개 — `70ed1b46`(배너) · `96020146`(자동 pull) · `05f34080`(cowork strict) · `793aabe1` · `cc90aa66`(리뷰 게이트) — 와 문서 커밋 1개(`6f939843`, 레포 비교 보고서)가 이 범위다.
+
+### 수정 — SessionStart 자동 pull 이 충돌을 남기고도 조용하던 것
+
+- **`scripts/hooks/git-autopilot-session.js` 가 pull 뒤 인덱스를 직접 읽는다**(`git ls-files --unmerged -z`). `git pull --rebase --autostash` 는 autostash 재적용이 충돌해도 exit 0 을 내고(git 2.51.0.windows.1 실측, 2026-12-06 이 PC 에서 `CHANGELOG.md` 가 UU 로 남은 사건), 훅은 "Pulled latest changes" 만 적었다. 이제 병합되지 않은 경로가 있으면 경고 한 줄을 모델(`hookSpecificOutput.additionalContext`)과 사용자(`systemMessage`)에게 내고, 뒤 단계(base 브랜치 병합 · autopilot 브랜치 이동)를 건너뛰며, 5분 throttle 을 걸지 않는다 — 다음 세션이 다시 확인한다.
+- 테스트: 신규 `tests/hooks/git-autopilot-session-pull-conflict.test.js` 7건(임시 저장소의 실제 git) + `git-autopilot-session.test.js` 경계 2건. 방화벽 `dispatcher-cwd-sandbox-required.test.js#KNOWN_DISPATCHER_SPAWNERS` 등록 1줄. size-ratchet 기준선에서 `git-autopilot-session.js#main`(52줄) 항목이 빠졌다 — 한도(50) 아래로 내려갔다.
+- 그대로 둔 것: 두 번째 세션의 경고는 앞선 pull 이 남긴 `autostash` 항목을 다시 언급하지 않는다(테스트 이름에 적힌 의도된 동작. 검수 제안으로 남아 있다).
+
+### 수정 — 리뷰 게이트가 테스트 짝을 파일 이름으로만 찾던 것
+
+- **`scripts/hooks/stop-review-gate.js#checkMissingTests` 의 통과 조건이 셋이 됐다**: 이름 짝이 있다(기존 규칙 3종 그대로) · 그 파일을 상대 경로로 정확히 import 하는 `*.test.*` / `*.spec.*` 가 있다(`filesImportedByTests` — 이름으로 못 찾은 파일에만 돈다) · 게이트가 테스트를 모으는 루트(`TESTS_ROOT` = `plugins/artibot/tests`) 아래 파일이다. 그 밖은 전처럼 "Code without tests" 로 지적한다. 계기는 2026-12-07 의 실제 오탐 2건이다 — `lib/learning/kill-switch-banner.js`(테스트 이름이 `session-start-kill-switch-banner.test.js`) 와 `tests/firewall/frontmatter-tools.js`(테스트 헬퍼).
+- 측정(2026-12-07~08): 추적 코드 파일 571개에서 지적이 56 → 21건. 통과로 바뀐 35건 = 테스트 루트 아래 11 + import 폴백 24, 폴백 24건은 매치된 줄이 전부 실제 import 문이었다(검수자 열람). 최악 경로(테스트 977파일 판독)의 훅 지연은 약 +90ms. `tests/hooks/stop-review-gate.test.js` 18 → 29건, 뮤턴트 7종 전부 RED(격리 사본).
+- **이 게이트가 여전히 못 보는 것**: import 는 참조이지 검증이 아니다 · 문자열 리터럴 안의 `from '…'` 과 `vi.mock` + 같은 경로의 import 도 통과로 센다 · 다른 모듈 경유, 계산된 경로, 확장자 없는 지정자는 보지 못해 계속 지적한다 · 판정 대상은 이번 턴의 편집이 아니라 `HEAD~1..HEAD` 다(바꾸지 않았다).
+
+### 수정 — artibot-cowork 에이전트의 strict 면제 만료 (방화벽 테스트)
+
+- `tests/firewall/frontmatter-tool-names.test.js` 의 artibot-cowork strict 면제(만료일 2026-11-30)를 없앴다. cowork 에이전트 12개의 프론트매터에서 호스트가 닫는 펜스로 읽던 주석 줄을 지워, strict 검사 대상이 30 → 42개가 됐다. 에이전트 쪽 변경과 그에 따른 동작 변화(전문 에이전트 11개의 팀 도구 4종과 orchestrator 의 도구 목록이 호스트에 보이게 된다)는 `plugins/artibot-cowork/CHANGELOG.md` 에 있다. cowork 플러그인 자체 버전(3.1.0)은 이 릴리스에서 올리지 않았다.
 
 ### 수정 — 트립이 만료된 뒤 꺼진 채 남은 마스터 스위치를 SessionStart 가 알리지 않던 것
 
