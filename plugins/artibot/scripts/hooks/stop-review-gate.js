@@ -323,21 +323,18 @@ function isSensitiveFile(filePath) {
   return SENSITIVE_PATTERNS.some((p) => p.test(basename));
 }
 
+/** A test file: `<stem>.test.<ext>` or `<stem>.spec.<ext>`. Group 1 is the stem. */
+const TEST_FILE_RE = /^(.+?)\.(?:test|spec)\.(?:js|mjs|cjs|ts|tsx|jsx)$/;
+
 /**
- * Check if code files have corresponding test files.
- * @param {string[]} files - Changed file paths
- * @param {string} repoRoot
- * @returns {string[]} Files without tests
- */
-/**
- * Recursively walk a directory and collect all `*.test.*` and `*.spec.*` basenames.
- * Used to match arbitrary lib paths against any mirror test regardless of depth.
+ * Recursively walk a directory and collect every `*.test.*` / `*.spec.*` file.
+ * One walk serves both the name match (stems) and the import fallback (paths).
  *
  * @param {string} rootDir
- * @returns {Set<string>} Set of basename stems (e.g. "router", "dag").
+ * @returns {{ full: string, stem: string }[]}
  */
-function collectTestBasenames(rootDir) {
-  const stems = new Set();
+function collectTestFiles(rootDir) {
+  const found = [];
   const stack = [rootDir];
   while (stack.length > 0) {
     const dir = stack.pop();
@@ -352,66 +349,171 @@ function collectTestBasenames(rootDir) {
       if (entry.isDirectory()) {
         stack.push(full);
       } else if (entry.isFile()) {
-        const match = entry.name.match(/^(.+?)\.(?:test|spec)\.(?:js|mjs|cjs|ts|tsx|jsx)$/);
-        if (match) stems.add(match[1]);
+        const match = entry.name.match(TEST_FILE_RE);
+        if (match) found.push({ full, stem: match[1] });
       }
     }
   }
-  return stems;
+  return found;
 }
 
+/**
+ * True when the path sits under a directory NAMED `tests` — a directory segment,
+ * not a substring: `lib/contests/x.js` and `lib/tests-helper.js` are still code.
+ * Helpers and fixtures there (tests/firewall/frontmatter-tools.js) are test
+ * support, not code that needs a test of its own.
+ *
+ * @param {string} file repo-relative path
+ * @returns {boolean}
+ */
+function isUnderTestsDir(file) {
+  return file.split(/[\\/]/).slice(0, -1).includes('tests');
+}
+
+/**
+ * Whether a changed file is code that must have a test. Everything not excluded
+ * here is checked.
+ *
+ * @param {string} f repo-relative path
+ * @returns {boolean}
+ */
+function needsTestPair(f) {
+  return hasExtension(f, TEST_EXTENSIONS)
+    && !f.includes('.test.')
+    && !f.includes('.spec.')
+    && !f.includes('__tests__')
+    && !isUnderTestsDir(f)
+    // CLI entry scripts and one-shot utilities don't need tests:
+    && !/\/scripts\/hooks\//.test(f)
+    && !/\/scripts\/(validate-|migrate-|audit-|generate-|phase\d+-audit|inject-)/.test(f)
+    // Config files (eslint.config.js, vitest.config.js, prettier.config.js, etc.):
+    && !/\.config\.(js|mjs|cjs|ts)$/.test(f)
+    // Smoke / scratch tools (anywhere under */smoke/* or with leading underscore):
+    && !/\/smoke\//.test(f)
+    && !path.basename(f).startsWith('_');
+}
+
+/**
+ * The name match: a test whose stem is the file's basename, a test stem of the
+ * form `<baseName>-<suffix>`, or a `.test` / `.spec` file beside it.
+ *
+ * @param {string} file repo-relative path
+ * @param {string} repoRoot
+ * @param {Set<string>} testStems
+ * @returns {boolean}
+ */
+function hasNamedTest(file, repoRoot, testStems) {
+  const ext = path.extname(file);
+  const base = file.slice(0, -ext.length);
+  const baseName = path.basename(base);
+
+  // Fast path: any test file anywhere under tests/** with matching basename.
+  if (testStems.has(baseName)) return true;
+
+  // Suffix-test variants: foo.js -> foo-security.test.js, foo-edge-cases.test.js, etc.
+  // A test stem of the form "<baseName>-<suffix>" is treated as coverage of the
+  // source file. The `-` boundary prevents false positives like "auth" matching
+  // "authentication" while accepting domain-narrowed test files split for clarity.
+  const prefix = `${baseName}-`;
+  for (const stem of testStems) {
+    if (stem.startsWith(prefix)) return true;
+  }
+
+  // Sibling-path variants: foo.js -> foo.test.js
+  return [`${base}.test${ext}`, `${base}.spec${ext}`]
+    .some((t) => existsSync(path.join(repoRoot, t)));
+}
+
+/**
+ * Module specifiers a test file names, in the forms that load a module:
+ * `import … from` / `export … from`, a bare `import '…'`, `import('…')` and
+ * `require('…')`. Deliberately absent: `vi.mock('…')`, `vi.importActual('…')`
+ * and anything computed — mocking a module does not test it.
+ */
+const IMPORT_SPECIFIER_RES = [
+  /\bfrom\s*['"]([^'"\n]+)['"]/g,
+  /\bimport\s*['"]([^'"\n]+)['"]/g,
+  /\bimport\s*\(\s*['"]([^'"\n]+)['"]\s*\)/g,
+  /\brequire\s*\(\s*['"]([^'"\n]+)['"]\s*\)/g,
+];
+
+/**
+ * The import fallback: which of `candidates` a test file loads by a relative
+ * specifier that resolves to exactly that file. Exact path equality is the
+ * boundary — `oauth.js` is not `auth.js`, and `lib/b/index.js` is not
+ * `lib/a/index.js`.
+ *
+ * Cost: called only for files the name match left unpaired, and only when there
+ * is at least one. It reads test files until every candidate is found; a test
+ * whose text does not contain a candidate's file name is not parsed.
+ *
+ * What this cannot see, so those files stay flagged: a test that reaches the
+ * file through another module, a computed specifier (path.join, a template
+ * string, pathToFileURL), a spawned script path, and an extensionless or
+ * directory specifier ('../lib/x', '../lib/x/'). It is a text scan, not a
+ * parser, so a comment line shaped exactly like `from '<that relative path>'`
+ * counts. An import shows the test references the file, not that it covers it.
+ *
+ * @param {string[]} candidates repo-relative paths
+ * @param {{ full: string }[]} testFiles
+ * @param {string} repoRoot
+ * @returns {Set<string>} the candidates some test imports
+ */
+function filesImportedByTests(candidates, testFiles, repoRoot) {
+  const wanted = new Map(candidates.map((f) => [path.resolve(repoRoot, f), f]));
+  const names = [...new Set(candidates.map((f) => path.basename(f)))];
+  const covered = new Set();
+  for (const { full } of testFiles) {
+    if (covered.size === wanted.size) break;
+    let text;
+    try {
+      text = readFileSync(full, 'utf-8');
+    } catch {
+      continue;
+    }
+    if (!names.some((n) => text.includes(n))) continue;
+    for (const re of IMPORT_SPECIFIER_RES) {
+      for (const [, spec] of text.matchAll(re)) {
+        if (!spec.startsWith('./') && !spec.startsWith('../')) continue;
+        const hit = wanted.get(path.resolve(path.dirname(full), spec));
+        if (hit) covered.add(hit);
+      }
+    }
+  }
+  return covered;
+}
+
+/**
+ * Changed code files with no test. needsTestPair decides what is code (files
+ * under a `tests` directory are not, alongside its older exclusions). A code
+ * file then passes only if a test pairs with it by name (hasNamedTest) or a test
+ * imports it (filesImportedByTests). Every other code file is reported.
+ *
+ * Only tests under `<repo>/plugins/artibot/tests` count, for both the name match
+ * and the import fallback. A repo without that directory gets the sibling check
+ * only, as before.
+ *
+ * @param {string[]} files - Changed file paths
+ * @param {string} repoRoot
+ * @returns {string[]} Files without tests
+ */
 function checkMissingTests(files, repoRoot) {
-  const codeFiles = files.filter(
-    (f) => hasExtension(f, TEST_EXTENSIONS)
-      && !f.includes('.test.')
-      && !f.includes('.spec.')
-      && !f.includes('__tests__')
-      // CLI entry scripts and one-shot utilities don't need tests:
-      && !/\/scripts\/hooks\//.test(f)
-      && !/\/scripts\/(validate-|migrate-|audit-|generate-|phase\d+-audit|inject-)/.test(f)
-      // Config files (eslint.config.js, vitest.config.js, prettier.config.js, etc.):
-      && !/\.config\.(js|mjs|cjs|ts)$/.test(f)
-      // Smoke / scratch tools (anywhere under */smoke/* or with leading underscore):
-      && !/\/smoke\//.test(f)
-      && !path.basename(f).startsWith('_'),
-  );
-
-  // Pre-collect all test basename stems under plugins/artibot/tests/ once.
   const testsRoot = path.join(repoRoot, 'plugins', 'artibot', 'tests');
-  const testStems = existsSync(testsRoot) ? collectTestBasenames(testsRoot) : new Set();
+  const testFiles = existsSync(testsRoot) ? collectTestFiles(testsRoot) : [];
+  const testStems = new Set(testFiles.map((t) => t.stem));
 
-  const missing = [];
-  for (const file of codeFiles) {
+  const unpaired = files.filter(needsTestPair).filter((file) => {
     // Skip deleted files: `git diff HEAD~1 HEAD` includes deletions, but a
     // deleted source file with no sibling test would be falsely flagged as
     // "code without tests" — causing review-gate loops after autopilot
     // squash/cleanup commits.
-    if (!existsSync(path.join(repoRoot, file))) continue;
+    if (!existsSync(path.join(repoRoot, file))) return false;
+    return !hasNamedTest(file, repoRoot, testStems);
+  });
+  if (unpaired.length === 0) return [];
 
-    const ext = path.extname(file);
-    const base = file.slice(0, -ext.length);
-    const baseName = path.basename(base);
-
-    // Fast path: any test file anywhere under tests/** with matching basename.
-    if (testStems.has(baseName)) continue;
-
-    // Suffix-test variants: foo.js -> foo-security.test.js, foo-edge-cases.test.js, etc.
-    // A test stem of the form "<baseName>-<suffix>" is treated as coverage of the
-    // source file. The `-` boundary prevents false positives like "auth" matching
-    // "authentication" while accepting domain-narrowed test files split for clarity.
-    let matchedBySuffix = false;
-    const prefix = `${baseName}-`;
-    for (const stem of testStems) {
-      if (stem.startsWith(prefix)) { matchedBySuffix = true; break; }
-    }
-    if (matchedBySuffix) continue;
-
-    // Sibling-path variants: foo.js -> foo.test.js
-    const siblingVariants = [`${base}.test${ext}`, `${base}.spec${ext}`];
-    const hasSibling = siblingVariants.some((t) => existsSync(path.join(repoRoot, t)));
-    if (!hasSibling) missing.push(file);
-  }
-  return missing;
+  const imported = filesImportedByTests(unpaired, testFiles, repoRoot);
+  return unpaired.filter((file) => !imported.has(file));
 }
 
 /**

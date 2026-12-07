@@ -16,6 +16,12 @@ const mockState = {
   existsSyncResults: {},
   readFileSyncImpl: () => { throw new Error('ENOENT'); },
   writeStdoutCalls: [],
+  /**
+   * Optional virtual file tree (see `makeVfs`). When set, existsSync and readdirSync
+   * answer from it instead of the substring map, so the paths the hook builds with
+   * `path.join` match on Windows (`\repo\…`) as well as on Linux (`/repo/…`).
+   */
+  vfs: null,
 };
 
 vi.mock('../../scripts/utils/index.js', () => ({
@@ -85,13 +91,14 @@ vi.mock('node:fs', async () => {
   return {
     ...actual,
     existsSync: vi.fn((p) => {
+      if (mockState.vfs) return mockState.vfs.exists(p);
       for (const [key, val] of Object.entries(mockState.existsSyncResults)) {
         if (String(p).includes(key)) return val;
       }
       return false;
     }),
     readFileSync: vi.fn((...args) => mockState.readFileSyncImpl(...args)),
-    readdirSync: vi.fn(() => []),
+    readdirSync: vi.fn((dir) => (mockState.vfs ? mockState.vfs.readdir(dir) : [])),
   };
 });
 
@@ -104,6 +111,7 @@ function reset() {
   mockState.existsSyncResults = { 'artibot.config.json': true };
   mockState.readFileSyncImpl = () => { throw new Error('ENOENT'); };
   mockState.writeStdoutCalls = [];
+  mockState.vfs = null;
 }
 
 let stderrSpy;
@@ -615,5 +623,201 @@ describe('stop-review-gate — checkPatternViolations 한 줄 블록 주석 (회
       '',
     ].join('\n'));
     expect(text).not.toContain('TODO/FIXME');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// checkMissingTests — 테스트 짝 판정 (2026-12-07 오탐 2건)
+// ---------------------------------------------------------------------------
+//
+// 이름 짝(같은 stem · `<stem>-` 접두 · 옆 `.test`/`.spec`)만 보던 게이트가 같은 세션에서
+// 두 번 틀렸다:
+//   - lib/learning/kill-switch-banner.js — tests/hooks/session-start-kill-switch-banner.test.js
+//     가 import 하는데 stem 이 baseName 으로 "끝나서" 이름 짝이 없었다.
+//   - tests/firewall/frontmatter-tools.js — 테스트 헬퍼(테스트 8파일이 import)인데 코드로 셌다.
+// 통과 조건은 허용 목록 셋뿐이다: 이름 짝이 있다 / 그 파일로 해석되는 상대 경로를 import·
+// require 하는 테스트 파일이 있다 / `tests` 디렉터리 아래 파일이다. 그 밖은 전부 지금처럼
+// 지적돼야 한다 — 아래 음성 대조 (i)~(v) 가 그 경계를 못박는다.
+//
+// 가상 파일 트리(mockState.vfs)를 쓰는 이유: 위쪽 테스트의 substring 맵은 '/' 경로 키라
+// Windows 에서 hook 이 path.join 으로 만든 '\repo\…' 와 맞지 않는다. 그러면 파일이 "없는"
+// 것으로 읽혀 checkMissingTests 가 건너뛰고, 단언이 공허하게 통과한다(이 블록은 양쪽에서
+// 같은 경로를 본다).
+describe('stop-review-gate — checkMissingTests 테스트 짝 판정 (import 참조 · tests/ 헬퍼)', () => {
+  const REPO = '/repo';
+  const SOURCE = 'export const x = 1;\n';
+
+  /** '\repo\a' · 'C:\repo\a' · '/repo/a' → '/repo/a' (드라이브 문자는 path.resolve 가 붙인다). */
+  const norm = (p) => String(p).replace(/\\/g, '/').replace(/^[A-Za-z]:/, '');
+
+  /**
+   * 저장소 상대 경로 → 내용 맵으로 가상 트리를 만든다. 파일의 모든 상위 디렉터리가 존재한다.
+   * @param {Record<string, string>} files
+   */
+  function makeVfs(files) {
+    const byPath = new Map(Object.entries(files).map(([rel, body]) => [`${REPO}/${rel}`, body]));
+    const children = new Map();
+    for (const abs of byPath.keys()) {
+      const parts = abs.split('/');
+      for (let i = 1; i < parts.length; i += 1) {
+        const dir = parts.slice(0, i).join('/') || '/';
+        if (!children.has(dir)) children.set(dir, new Map());
+        children.get(dir).set(parts[i], i === parts.length - 1 ? 'file' : 'dir');
+      }
+    }
+    return {
+      exists: (p) => byPath.has(norm(p)) || children.has(norm(p)),
+      readdir: (dir) => [...(children.get(norm(dir)) ?? new Map())].map(([name, kind]) => ({
+        name,
+        isFile: () => kind === 'file',
+        isDirectory: () => kind === 'dir',
+      })),
+      read: (p) => byPath.get(norm(p)),
+    };
+  }
+
+  /**
+   * `changed` 를 HEAD~1..HEAD 변경으로, `files` 를 디스크로 두고 게이트를 한 번 돌린다.
+   * @returns {Promise<{ missing: string[], testReads: string[] }>} "Code without tests" 목록과
+   *   읽힌 테스트 파일(.test/.spec) 경로
+   */
+  async function gate(changed, files) {
+    const fs = await import('node:fs');
+    // 위 suffix 블록이 readdirSync 구현을 바꿔 둔 채 끝난다(mockClear 는 구현을 되돌리지
+    // 않는다). 기본 구현을 다시 건다.
+    fs.readdirSync.mockImplementation((dir) => (mockState.vfs ? mockState.vfs.readdir(dir) : []));
+    const all = { 'plugins/artibot/CLAUDE.md': '# x\n', ...files };
+    for (const f of changed) if (!(f in all)) all[f] = SOURCE;
+    mockState.vfs = makeVfs(all);
+    mockState.existsSyncResults = { 'CLAUDE.md': true };
+    mockState.readStdinResult = Promise.resolve(JSON.stringify({}));
+    mockState.execSyncResponses = [
+      ['rev-parse --show-toplevel', REPO],
+      ['diff --name-status', changed.map((f) => `M\0${f}\0`).join('')],
+      ['--check', ''],
+    ];
+    const testReads = [];
+    mockState.readFileSyncImpl = (p) => {
+      if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(norm(p))) testReads.push(norm(p));
+      const body = mockState.vfs.read(p);
+      if (body === undefined) throw new Error(`ENOENT: ${norm(p)}`);
+      return body;
+    };
+
+    await runHook();
+
+    expect(mockState.writeStdoutCalls).toHaveLength(1);
+    const reason = String(mockState.writeStdoutCalls[0].reason ?? '');
+    const line = reason.split('\n').find((l) => l.includes('Code without tests: ')) ?? '';
+    const missing = line ? line.slice(line.indexOf('Code without tests: ') + 20).split(', ') : [];
+    return { missing, testReads };
+  }
+
+  const BANNER = 'plugins/artibot/lib/learning/kill-switch-banner.js';
+  const BANNER_TEST = 'plugins/artibot/tests/hooks/session-start-kill-switch-banner.test.js';
+
+  it('오탐 1: stem 이 baseName 으로 끝나는 테스트가 import 하면 지적하지 않는다 (kill-switch-banner)', async () => {
+    const { missing } = await gate([BANNER], {
+      [BANNER_TEST]: "import { featureBannerLine } from '../../lib/learning/kill-switch-banner.js';\n",
+    });
+    expect(missing).toEqual([]);
+  });
+
+  it('오탐 2: tests/ 아래 헬퍼는 테스트가 필요한 코드가 아니다 (frontmatter-tools)', async () => {
+    // import 하는 테스트를 일부러 두지 않는다 — 이 판정은 import 폴백 없이 서야 한다.
+    const { missing } = await gate(['plugins/artibot/tests/firewall/frontmatter-tools.js'], {
+      'plugins/artibot/tests/firewall/unrelated.test.js': "import { x } from '../../lib/other.js';\n",
+    });
+    expect(missing).toEqual([]);
+  });
+
+  it('import 형태 허용 목록: from · 여러 줄 from · 부작용 import · import() · require() · export from', async () => {
+    const lib = (n) => `plugins/artibot/lib/forms/${n}.js`;
+    const { missing } = await gate(
+      ['static', 'multi', 'side', 'dyn', 'req', 'reexp'].map(lib),
+      {
+        'plugins/artibot/tests/forms/one.test.js': [
+          "import { a } from '../../lib/forms/static.js';",
+          'import {',
+          '  b,',
+          '  c,',
+          "} from '../../lib/forms/multi.js';",
+          "import '../../lib/forms/side.js';",
+          "const m = await import('../../lib/forms/dyn.js');",
+          '',
+        ].join('\n'),
+        'plugins/artibot/tests/forms/two.spec.mjs': [
+          "const r = require('../../lib/forms/req.js');",
+          "export { d } from '../../lib/forms/reexp.js';",
+          '',
+        ].join('\n'),
+      },
+    );
+    expect(missing).toEqual([]);
+  });
+
+  it('이름 짝이 있으면 테스트 파일을 읽지 않는다 — 폴백은 이름 매칭이 실패한 파일에만 돈다', async () => {
+    const { missing, testReads } = await gate(['plugins/artibot/lib/x/paired.js', 'plugins/artibot/lib/x/split.js'], {
+      'plugins/artibot/tests/x/paired.test.js': '// no import needed\n',
+      'plugins/artibot/tests/x/split-edge-cases.test.js': '// no import needed\n',
+    });
+    expect(missing).toEqual([]);
+    expect(testReads).toEqual([]);
+  });
+
+  it('음성 대조 (i): 이름 짝도 import 하는 테스트도 없는 lib 파일은 지적된다 — 접미 일치로 통과하지 않는다', async () => {
+    const { missing, testReads } = await gate(['plugins/artibot/lib/learning/orphan.js'], {
+      // stem 이 "-orphan" 으로 끝나지만 import 하지 않는다. 접미 일치를 받아들였다면 통과했을 것이다.
+      'plugins/artibot/tests/learning/feature-orphan.test.js': "import { y } from '../../lib/learning/other.js';\n",
+      'plugins/artibot/tests/learning/mentions.test.js': '// orphan.js is described here but never imported\n',
+    });
+    expect(missing).toEqual(['plugins/artibot/lib/learning/orphan.js']);
+    // 자기검증: 폴백이 실제로 테스트 파일을 읽었다(읽지 않고 지적한 것이 아니다).
+    expect(testReads.length).toBeGreaterThan(0);
+  });
+
+  it('음성 대조 (ii): auth.js 는 oauth.js 만 import 하는 테스트로 통과하지 못한다', async () => {
+    const { missing } = await gate(['plugins/artibot/lib/core/auth.js', 'plugins/artibot/lib/core/oauth.js'], {
+      'plugins/artibot/tests/core/login-flow.test.js': "import { o } from '../../lib/core/oauth.js';\n",
+      'plugins/artibot/tests/core/strings.test.js': "const s = 'see lib/core/auth.js';\nimport { z } from './auth.js';\n",
+    });
+    // oauth.js 는 실제 import 로 통과하고(폴백이 돌았다는 양성 대조), auth.js 는 남는다.
+    // strings.test.js 의 './auth.js' 는 tests/core/auth.js 로 해석되므로 lib/core/auth.js 가 아니다.
+    expect(missing).toEqual(['plugins/artibot/lib/core/auth.js']);
+  });
+
+  it('음성 대조 (iii): tests 가 디렉터리 세그먼트가 아닌 경로는 헬퍼 제외에 걸리지 않는다', async () => {
+    const changed = [
+      'plugins/artibot/lib/contests/scorer.js',
+      'plugins/artibot/lib/tests-helper.js',
+      'plugins/artibot/lib/latests/x.js',
+    ];
+    const { missing } = await gate(changed, {
+      'plugins/artibot/tests/a/unrelated.test.js': "import { u } from '../../lib/u.js';\n",
+    });
+    expect(missing).toEqual(changed);
+  });
+
+  it('음성 대조 (iv): baseName 이 같은 다른 폴더 파일의 import 로는 통과하지 못한다 (lib/a/index.js vs lib/b/index.js)', async () => {
+    const { missing } = await gate(['plugins/artibot/lib/a/index.js', 'plugins/artibot/lib/b/index.js'], {
+      'plugins/artibot/tests/b/b-module.test.js': "import { b } from '../../lib/b/index.js';\n",
+    });
+    expect(missing).toEqual(['plugins/artibot/lib/a/index.js']);
+  });
+
+  it('음성 대조 (v): vi.mock 이나 tests/ 헬퍼의 import 는 테스트가 import 한 것이 아니다', async () => {
+    const { missing } = await gate(['plugins/artibot/lib/m/mocked.js', 'plugins/artibot/lib/m/helped.js'], {
+      'plugins/artibot/tests/m/uses-mock.test.js': "vi.mock('../../lib/m/mocked.js', () => ({}));\n",
+      'plugins/artibot/tests/m/_harness.js': "import { h } from '../../lib/m/helped.js';\n",
+      'plugins/artibot/tests/m/uses-harness.test.js': "import { run } from './_harness.js';\n",
+    });
+    expect(missing).toEqual(['plugins/artibot/lib/m/mocked.js', 'plugins/artibot/lib/m/helped.js']);
+  });
+
+  it('기존 이름 규칙은 그대로다: `<stem>-` 접두 테스트 (git-backend-security) — Windows 에서도 공허하지 않게', async () => {
+    const { missing } = await gate(['plugins/artibot/lib/swarm/git-backend.js'], {
+      'plugins/artibot/tests/swarm/git-backend-security.test.js': '// covers git-backend by name\n',
+    });
+    expect(missing).toEqual([]);
   });
 });
