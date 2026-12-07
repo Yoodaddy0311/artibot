@@ -16,10 +16,16 @@
 /** @param {string} p @returns {string} */
 const q = (p) => `\`${p}\``;
 
+/** @param {{configPath: string}} paths @returns {string} the master-switch recovery advice */
+const turnMasterBackOn = (paths) => `다시 켜려면 ${q(paths.configPath)}의 ago.selfControl.masterEnabled 를 true 로 되돌리세요`;
+
 /**
- * The emergency-switch line, or null when it is not tripped. A pause is claimed only with
- * the master switch off; an unreadable emergency file is reported as such (the gate does
- * not read it); a trip whose master write has not landed says the next failure retries it.
+ * The emergency-switch line. A pause is claimed only with the master switch off; an
+ * unreadable emergency file is reported as such (the gate does not read it); a trip whose
+ * master write has not landed says the next failure retries it. Not tripped: null, unless
+ * the master switch is off — a trip's cooldown expiry never turns it back on, so without
+ * this line the gate stopped every feature with no word (2026-11-22 backlog). Whether the
+ * user or an expired trip turned it off is not recorded, so the line names neither.
  *
  * @param {{tripped: boolean, failuresPast1h: number|null, statePath?: string, masterRetryPending?: true}} state
  *   a `kill-switch.js#getKillSwitchState` result
@@ -28,16 +34,20 @@ const q = (p) => `\`${p}\``;
  * @returns {string|null}
  */
 export function emergencyBannerLine(state, config, paths) {
-  if (!state?.tripped) return null;
   const masterOff = config?.ago?.selfControl?.masterEnabled === false;
+  if (!state?.tripped) {
+    return masterOff
+      ? `[artibot:kill-switch — 마스터 스위치가 꺼져 있어 자가 통제가 일시 중지 상태입니다. 직접 끈 것이면 그대로 두셔도 됩니다. ${turnMasterBackOn(paths)}`
+        + ' (연속 실패 트립은 쿨다운이 끝나도 이 스위치를 되돌리지 않습니다).]'
+      : null;
+  }
   if (state.failuresPast1h === null) {
     return `[artibot:kill-switch — 상태를 확인할 수 없습니다: ${q(state.statePath)} (파일 잠금·권한을 확인하세요)`
-      + `${masterOff ? '. 마스터 스위치가 꺼져 있어 자가 통제는 일시 중지 상태입니다' : ''}]`;
+      + `${masterOff ? `. 마스터 스위치가 꺼져 있어 자가 통제는 일시 중지 상태입니다. ${turnMasterBackOn(paths)}` : ''}]`;
   }
   if (masterOff) {
-    return `[artibot:kill-switch-tripped — 연속 실패로 자가 통제가 일시 중지됐습니다. 다시 켜려면 ${q(paths.configPath)}`
-      + `의 ago.selfControl.masterEnabled 를 true 로 되돌리세요 (스스로 트립된 기능은 ${q(paths.featureStatePath)}`
-      + '에서 그 기능 항목도 지워야 다시 열립니다).]';
+    return `[artibot:kill-switch-tripped — 연속 실패로 자가 통제가 일시 중지됐습니다. ${turnMasterBackOn(paths)}`
+      + ` (스스로 트립된 기능은 ${q(paths.featureStatePath)}에서 그 기능 항목도 지워야 다시 열립니다).]`;
   }
   return state.masterRetryPending
     ? '[artibot:kill-switch-tripped — 연속 실패로 트립됐지만 마스터 스위치를 끄지 못해 자가 통제는 계속 동작합니다. 다음 실패 기록 때 다시 끕니다.]'

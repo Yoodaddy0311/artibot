@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 수정 — 트립이 만료된 뒤 꺼진 채 남은 마스터 스위치를 SessionStart 가 알리지 않던 것
+
+- **`lib/learning/kill-switch-banner.js#emergencyBannerLine` 이 트립이 없어도 마스터 스위치가 꺼져 있으면 한 줄을 낸다.** 비상 트립은 `artibot.config.json` 의 `ago.selfControl.masterEnabled` 를 `false` 로 바꾸고, 쿨다운 만료(`kill-switch.js#applyExpiry`)는 트립 상태만 지울 뿐 이 스위치를 되돌리지 않는다. 그때 게이트(`self-control-gates.js#resolveSelfControlGates`)는 모든 기능을 계속 멈추는데, SessionStart 의 두 배너는 모두 침묵했다 — `session-start.js#maybeEmitFirstRunBanner` 는 마스터가 꺼지면 바로 돌아가고, `emergencyBannerLine` 은 트립된 상태만 보고했다. 이제 그 상태에서 "일시 중지" 와 되돌리는 방법(설정 파일 경로)을 말한다. 사용자가 직접 끈 것인지 만료된 트립이 남긴 것인지는 기록되지 않으므로 줄은 원인을 단정하지 않고 "직접 끈 것이면 그대로 두셔도 됩니다" 를 붙인다. 비상 상태 파일을 못 읽고 마스터가 꺼진 줄에도 같은 복구 문구를 넣었다(그 분기만 복구 방법이 없었다). v4.71.17 백로그 「kill-switch 잔여」 첫 항목.
+- 회귀 테스트 `tests/hooks/session-start-kill-switch-banner.test.js` +4 — 만료된 트립 + 마스터 꺼짐 · 트립 없음 + 마스터 꺼짐 · `masterEnabled` 키 없음(배너 0줄) · 비상 스위치 설정 없음 + 마스터 꺼짐. 넷 다 실제 게이트가 멈추는지(또는 통과하는지) 함께 확인한다. 분기 전수 검사는 7 → 8 이고 null 을 따로 검사한다. 수정 전 4건 RED(새 시나리오 3건 + 분기 전수 검사 1건 — 키 없음 시나리오는 수정 전에도 통과한다), 수정 후 16/16(둘 다 2026-12-06 v4.72.0 위에서 재측정).
+- 독립 검수(2026-11-22, quality-reviewer, 격리 사본) APPROVE. 그 지적 중 MED 1 — 키 없는 config 를 고정하지 않아 `=== false` → `!== true` 뮤턴트가 살아남던 것 — 을 반영했고, 같은 뮤턴트가 이제 1건 RED 로 잡힌다(격리 사본에서 적용 확인 후 실행, 복원 해시 일치 — 2026-12-06 재현).
+- **전달 경로는 이 수정이 바꾸지 않았다(별도 항목)**: 이 줄은 `session-start.js` 가 다른 배너와 함께 최상위 `message` 로 낸다. 2026-12-06 이 PC 세션 기록에서 그 `message` 글은 SessionStart `hook_success` 기록의 stdout 에만 있었고(content 0자) 모델 문맥(`hook_additional_context`)에는 없었다 — 같은 출력의 `hookSpecificOutput.additionalContext` 만 들어갔다. 사용자 화면에 보이는지는 확인하지 않았다.
+- **백로그 중 바꾸지 않은 것(근거)**: `masterDisabled` 가 없는 예전 트립의 재무장 — 그런 상태는 v4.71.17 이전 판만 쓸 수 있고, 그 트립은 쿨다운(기본 24시간)이 끝나면 저절로 풀린다. 마켓 설치에서는 상태 파일이 버전별 플러그인 루트(`<cache>/<ver>/runtime/kill-switch-state.json`)에 있어 새 판이 아예 읽지 않는다(install.sh 레이아웃의 `~/.claude/artibot` 는 버전을 넘어 유지되므로 이 근거는 거기엔 해당하지 않는다). 이 PC 는 두 위치 모두 상태 파일 부재(2026-11-22 실측, 2026-12-06 재측정 동일). 세션 없는 flat `pre-compact-*.md` 누적 · `cache/webfetch` tmp 정리 — 이 PC 실측 0개·디렉터리 미생성(2026-12-06 재측정 동일). 훅의 `atomicWriteSync(` 호출 15곳 중 13곳의 반환값 무시 — 실패는 `atomicWriteSync` 가 이미 stderr 로 남기고, 호출 직후 8줄 안에 성공을 보고하는 곳이 없다(전부 마커·best-effort 상태). 크기 상한 근접(`session-start.js` 791 · `tool-tracker.js` 797) — 상한(800) 안이다. size-ratchet 은 파일이 800 을 넘거나, 함수가 새로 50줄을 넘거나, baseline 에 오른 함수(`session-start.js#parseHandoffBannerFields` 53 · `tool-tracker.js#scoreResult` 63)가 한 줄이라도 늘면 막고, 그 밖의 800 까지의 증가(9줄·3줄)는 막지 않는다.
+
 ## [4.72.0] — 2026-11-23
 
 새 커맨드 **`/orca`** — `/split` 의 Orca 기판 버전. 사람이 창을 열고 "확인해줘" 로 재판독하던 일을 리더가 `orca` CLI 로 넘긴다: 리더가 줄기마다 worktree·Task·워커를 만들고, 워커가 끝나거나 막히거나 사라지면 Orca 가 리더를 깨운다. `/split` 의 계약(파일 소유권이 겹치지 않는 줄기 · git 트레일러 완료 판독 · 배치 랜딩)은 그대로이고 `/split` 은 지우지 않는다 — Orca 가 없거나 `orca.enabled=false` 면 사유를 내고 `/split` 을 안내한다.

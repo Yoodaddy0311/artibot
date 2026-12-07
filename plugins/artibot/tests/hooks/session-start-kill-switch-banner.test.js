@@ -10,18 +10,19 @@
  * master-switch write failed (kill-switch.js#recordEmergencyFailure retries it on
  * the next failure) was announced as a pause that had not happened either.
  *
- * The rule pinned below holds IN THE SIX SCENARIOS TESTED (unreadable × master on/off,
- * tripped × master off / retry pending / no retry, nothing tripped): the banner claims a
- * pause ('일시 중지') exactly when the real gate stops the feature. The gate runs for real
- * against the same config object — the real kill-switch module, the per-feature state in a
- * temp dir — with only the first-run guard stubbed (it would otherwise put the feature in
- * observe mode, which is not what this checks).
+ * The rule pinned below holds IN THE EIGHT SCENARIOS TESTED (unreadable × master on/off,
+ * tripped × master off / retry pending / no retry, nothing tripped × master on/off, an
+ * expired trip with the master switch left off): the banner claims a pause ('일시 중지')
+ * exactly when the real gate stops the feature. The gate runs for real against the same
+ * config object — the real kill-switch module, the per-feature state in a temp dir — with
+ * only the first-run guard stubbed (it would otherwise put the feature in observe mode,
+ * which is not what this checks).
  *
- * NOT covered, and false today (lane B 2026-11-22): a trip whose cooldown EXPIRED leaves
- * `masterEnabled: false` behind (it is never restored automatically), so the gate keeps
- * stopping while the banner — which reports tripped states only — says nothing. Making the
- * banner report that state is backlog. Nor is a feature that tripped on its own (per-feature
- * state) reported here; the pause line's recovery advice covers it below.
+ * A trip whose cooldown EXPIRED leaves `masterEnabled: false` behind (it is never restored
+ * automatically). Until 2026-11-22 (lane B found it, the v4.71.17 backlog carried it) the
+ * banner reported tripped states only, so the gate kept stopping with no word; the master-off
+ * line now covers it. A feature that tripped on its own (per-feature state) is reported by
+ * its own line, tested further down.
  *
  * Real files only: the unreadable case is a DIRECTORY at the state path (EISDIR).
  * Every path is in a temp dir; the module is imported from the real plugin root.
@@ -173,6 +174,49 @@ describe('appendKillSwitchStatus — claims a pause only when the gate stops', (
     expect(lines).toEqual([]);
     expect(gate.proceed).toBe(true);
   });
+
+  it('a trip whose cooldown expired left the master switch off: the pause is said, and the gate does stop', async () => {
+    const hour = 60 * 60 * 1000;
+    writeTripped({
+      masterDisabled: true,
+      trippedAt: new Date(Date.now() - 25 * hour).toISOString(), // a 24h cooldown that ended an hour ago
+      cooldownUntil: new Date(Date.now() - hour).toISOString(),
+    });
+
+    const { lines, gate, claimsPause } = await bannerAndGate(config({ masterEnabled: false }));
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('masterEnabled 를 true');
+    expect(lines[0]).not.toContain(RETRY);
+    expect(gate.proceed).toBe(false);
+    expect(claimsPause).toBe(!gate.proceed);
+  });
+
+  it('nothing tripped but the master switch off: the pause is said, and the gate does stop', async () => {
+    const { lines, gate, claimsPause } = await bannerAndGate(config({ masterEnabled: false }));
+
+    expect(lines).toHaveLength(1);
+    expect(gate.proceed).toBe(false);
+    expect(claimsPause).toBe(!gate.proceed);
+  });
+
+  // The master-off check now runs on every ordinary SessionStart, so the common configs must
+  // stay silent: a config without the key (or `{}` from a failed load) is ON for the gate.
+  it('no masterEnabled key: no banner line, and the gate does not stop', async () => {
+    const { lines, gate } = await bannerAndGate(config());
+    expect(lines).toEqual([]);
+    expect(gate.proceed).toBe(true);
+  });
+
+  it('master switch off with no emergency switch configured: the pause is still said, and the gate stops', async () => {
+    const cfg = { ago: { selfControl: { masterEnabled: false, killSwitch: { statePath: featurePath } } } };
+
+    const { lines, gate, claimsPause } = await bannerAndGate(cfg);
+
+    expect(lines).toHaveLength(1);
+    expect(gate.proceed).toBe(false);
+    expect(claimsPause).toBe(!gate.proceed);
+  });
 });
 
 // Until 2026-11-22 the pause banner said "/artibot:reset-kill-switch로 재활성하세요" — no
@@ -196,6 +240,7 @@ describe('describeKillSwitchStatus — its recovery advice is real', () => {
       describeKillSwitchStatus(tripped, off, opts),
       describeKillSwitchStatus({ ...tripped, masterRetryPending: true }, on, opts),
       describeKillSwitchStatus(tripped, on, opts),
+      describeKillSwitchStatus({ tripped: false, failuresPast1h: 0, cooldownUntil: null }, off, opts),
       featureBannerLine({ names: ['auto-commit'], readError: null, statePath: '/x/kill-switch.json' }),
       featureBannerLine({ names: [], readError: new Error('EBUSY'), statePath: '/x/kill-switch.json' }),
     ];
@@ -203,7 +248,8 @@ describe('describeKillSwitchStatus — its recovery advice is real', () => {
 
   it('names no slash command that does not exist (and covers every branch)', () => {
     const lines = everyBannerLine();
-    expect(new Set(lines).size).toBe(7); // seven distinct branches, none null
+    expect(lines.every((l) => typeof l === 'string')).toBe(true); // none null
+    expect(new Set(lines).size).toBe(8); // eight distinct branches
     const named = lines.flatMap((l) => [...l.matchAll(/\/artibot:([a-z0-9-]+)/g)].map((m) => m[1]));
     const missing = named.filter((name) => !existsSync(path.join(COMMANDS_DIR, `${name}.md`)));
     expect(missing).toEqual([]);
